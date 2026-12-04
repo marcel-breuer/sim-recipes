@@ -184,15 +184,15 @@ An issue is done only when:
 
 ## 12. CI/CD pipeline
 
-Status as of 2026-11-15.
+Status as of 2026-12-04.
 
-Retained workflows (tests, releases, tags):
+Retained workflows:
 - `.github/workflows/backend.yml` ("Backend tests"): Laravel unit and feature tests with PHPUnit against PostgreSQL 17. It also builds the landing-page assets and fails if the committed `public/css/landing.css` differs from the build output.
 - `.github/workflows/ios.yml` ("iOS quality"): Xcode build and unit tests (`SimRecipesTests`) on an iPhone simulator.
 - `.github/workflows/docker.yml` ("Docker quality"): Compose configuration check, image build, and a smoke test of the stack (health endpoint, storage write permission, seeder). Kept because the smoke test is an integration-level end-to-end check.
+- `.github/workflows/dependabot-auto-merge.yml`: uses `pull_request_target` only for `dependabot[bot]` pull requests and enables auto-merge only for patch and minor updates. It polls the pull request head's Actions runs and fails on failed runs before requesting auto-merge; repository merge rules still control the final merge. It does not check out or execute pull request code, and its third-party metadata action is pinned to a full commit SHA. Its job-scoped token has `actions: read` to poll runs and `contents: write` plus `pull-requests: write` to enable auto-merge. Keep it limited to trusted event metadata and GitHub API operations; never check out, build, or run pull request code here.
 
 Removed workflows:
-- `.github/workflows/dependabot-auto-merge.yml`: auto-merges Dependabot pull requests. Dependency automation only; not a test or release step.
 - `.github/workflows/monitor-braces-advisory.yml`: scheduled job that polls a security advisory. Advisory check only.
 
 Removed steps from the backend workflow:
