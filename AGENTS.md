@@ -69,6 +69,10 @@ Do not introduce a second Docker Compose file unless the product owner explicitl
 
 ## 5. Backend conventions
 
+The Composer PHP constraint `^8.3` is the minimum supported version, matching
+the PHP requirement of the Laravel 13 dependency set. Backend CI and the
+deployment image use PHP 8.6 so CI exercises the deployed runtime.
+
 - Laravel is an API backend, not a server-rendered application for the MVP.
 - PostgreSQL is the primary relational database.
 - Redis is used for cache and queues.
