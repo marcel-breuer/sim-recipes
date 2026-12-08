@@ -68,6 +68,8 @@ final class CameraTransferViewModel: ObservableObject {
     @Published private(set) var currentSlot: CameraSlot?
     @Published private(set) var preflight: CameraPreflightResult?
     @Published private(set) var preflightError: String?
+    @Published private(set) var writePreflight: CameraRecipeWritePreflight?
+    @Published private(set) var writeResult: CameraSlotWriteResult?
     @Published private(set) var resultMessage: String?
     @Published private(set) var errorMessage: String?
     @Published var selectedSlot: CameraSlot?
@@ -96,11 +98,34 @@ final class CameraTransferViewModel: ObservableObject {
         phase == .ready
             && selectedSlot != nil
             && cameraService.recipeWriteAvailability == .enabled
+            && writePreflight?.availability == .enabled
+            && writePreflight?.settingsToWrite.isEmpty == false
+            && writePreflight?.skippedSettings.isEmpty == true
             && (capabilityService == nil || preflight?.isTransferSafe == true)
     }
 
     var recipeWriteBlockingReason: String? {
-        cameraService.recipeWriteAvailability.blockingReason
+        if let reason = cameraService.recipeWriteAvailability.blockingReason { return reason }
+        guard let writePreflight else { return nil }
+        if let reason = writePreflight.availability.blockingReason { return reason }
+        if !writePreflight.skippedSettings.isEmpty {
+            return "No write is offered because these settings lack validated encodings: \(writePreflight.skippedSettings.joined(separator: ", "))."
+        }
+        return writePreflight.settingsToWrite.isEmpty ? "No recipe settings have validated camera write encodings." : nil
+    }
+
+    func refreshWritePreflight() {
+        guard let selectedSlot else { writePreflight = nil; return }
+        let status = slots.first { $0.slot == selectedSlot }
+        let occupancy: CameraSlotOccupancy
+        if status?.isCurrent == true {
+            occupancy = (status?.propertyCount ?? 0) > 0 ? .occupied : .unknown
+        } else {
+            occupancy = .unknown
+        }
+        writePreflight = cameraService.writePreflight(
+            slot: selectedSlot, occupancy: occupancy, settingKeys: recipe.settings.map(\.key)
+        )
     }
 
     func start() async {
@@ -149,6 +174,7 @@ final class CameraTransferViewModel: ObservableObject {
             })?.slot
             slots = slotDescriptors.map(CameraSlotStatus.init(descriptor:))
             selectedSlot = currentSlot ?? slotDescriptors.first?.slot
+            refreshWritePreflight()
             phase = .ready
         } catch {
             fail(error)
@@ -170,16 +196,23 @@ final class CameraTransferViewModel: ObservableObject {
         phase = .transferring
         errorMessage = nil
         resultMessage = nil
+        writeResult = nil
 
         do {
             let confirmation = CameraSlotOverwriteConfirmation(slot: selectedSlot)
-            _ = try await cameraService.transferRecipe(
+            let result = try await cameraService.transferRecipe(
                 recipe,
                 to: selectedSlot,
                 confirmation: confirmation
             )
-            phase = .succeeded
-            resultMessage = "\(recipe.name) was verified in C\(selectedSlot.rawValue)."
+            writeResult = result
+            if result.status == .verified {
+                phase = .succeeded
+                resultMessage = "\(recipe.name) was verified in C\(selectedSlot.rawValue)."
+            } else {
+                errorMessage = result.message ?? "Camera write was not verified."
+                phase = .failed(errorMessage ?? "Camera write was not verified.")
+            }
         } catch {
             // Only a verified adapter result can reach the success state.
             fail(error)
@@ -390,6 +423,7 @@ struct CameraTransferView: View {
                         isSelected: viewModel.selectedSlot == status.slot
                     ) {
                         viewModel.selectedSlot = status.slot
+                        viewModel.refreshWritePreflight()
                     }
                 }
             }
@@ -443,6 +477,21 @@ struct CameraTransferView: View {
     @ViewBuilder
     private var actionSection: some View {
         Section {
+            if let plan = viewModel.writePreflight {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("C\(plan.slot.rawValue) · \(plan.occupancy.title)")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Settings to write: \(plan.settingsToWrite.isEmpty ? "None" : plan.settingsToWrite.joined(separator: ", "))")
+                        .font(.caption)
+                    Text("Skipped: \(plan.skippedSettings.isEmpty ? "None" : plan.skippedSettings.joined(separator: ", "))")
+                        .font(.caption)
+                    if case let .cannotRestore(reason) = plan.backup {
+                        Text(reason).font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("Target slot values will be backed up before writing.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
             if let blockingReason = viewModel.recipeWriteBlockingReason {
                 VStack(alignment: .leading, spacing: 6) {
                     Label("Camera writes unavailable", systemImage: "lock.shield")
@@ -459,6 +508,16 @@ struct CameraTransferView: View {
             if let errorMessage = viewModel.errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.red)
+            }
+            if let writeResult = viewModel.writeResult {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("C\(writeResult.slot.rawValue): \(writeResult.title)", systemImage: writeResult.symbol)
+                        .foregroundStyle(writeResult.status == .verified ? Color.green : Color.red)
+                    ForEach(writeResult.properties, id: \.propertyCode) { detail in
+                        Text("0x\(String(detail.propertyCode, radix: 16)): \(detail.title)\(detail.message.map { " · \($0)" } ?? "")")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
 
             if viewModel.errorMessage != nil {

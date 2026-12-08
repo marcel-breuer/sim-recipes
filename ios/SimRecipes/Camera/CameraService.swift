@@ -43,6 +43,176 @@ enum CameraRecipeWriteAvailability: Equatable, Sendable {
     }
 }
 
+struct CameraValidatedPropertyEncoding: Equatable, Sendable {
+    let propertyCode: UInt16
+    let encodingID: String
+}
+
+struct CameraValidatedWriteProfile: Equatable, Sendable {
+    let modelID: String
+    let firmwareVersion: String
+    let slots: [CameraSlot: [String: CameraValidatedPropertyEncoding]]
+}
+
+struct CameraRecipeWriteRegistry: Equatable, Sendable {
+    let profiles: [CameraValidatedWriteProfile]
+    static let production = CameraRecipeWriteRegistry(profiles: [])
+
+    func profile(modelID: String, firmwareVersion: String?) -> CameraValidatedWriteProfile? {
+        guard let firmwareVersion else { return nil }
+        return profiles.first { $0.modelID == modelID && $0.firmwareVersion == firmwareVersion }
+    }
+
+    func availability(
+        modelID: String,
+        firmwareVersion: String?,
+        slot: CameraSlot,
+        settingKeys: [String]
+    ) -> CameraRecipeWriteAvailability {
+        guard let profile = profile(modelID: modelID, firmwareVersion: firmwareVersion) else {
+            let reason = profiles.contains(where: { $0.modelID == modelID })
+                ? "Firmware \(firmwareVersion ?? "unknown") is not validated for camera model \(modelID)."
+                : "Camera model \(modelID) has no validated write profile."
+            return .blocked(reason: reason)
+        }
+        guard let settings = profile.slots[slot] else {
+            return .blocked(reason: "Slot C\(slot.rawValue) is not validated for writes.")
+        }
+        let missing = settingKeys.filter { settings[$0] == nil }
+        guard missing.isEmpty else {
+            return .blocked(reason: "Write encodings are not validated for: \(missing.joined(separator: ", ")).")
+        }
+        return .enabled
+    }
+}
+
+enum CameraSlotOccupancy: Equatable, Sendable {
+    case occupied
+    case empty
+    case unknown
+
+    var title: String {
+        switch self { case .occupied: "occupied"; case .empty: "empty"; case .unknown: "contents unknown" }
+    }
+}
+
+enum CameraBackupAvailability: Equatable, Sendable {
+    case captured
+    case cannotRestore(String)
+}
+
+struct CameraRecipeWritePreflight: Equatable, Sendable {
+    let slot: CameraSlot
+    let occupancy: CameraSlotOccupancy
+    let availability: CameraRecipeWriteAvailability
+    let settingsToWrite: [String]
+    let skippedSettings: [String]
+    let backup: CameraBackupAvailability
+}
+
+struct CameraPropertyWriteDetail: Equatable, Sendable {
+    enum Status: Equatable, Sendable { case verified, failed, unknown }
+    let propertyCode: UInt16
+    let status: Status
+    let message: String?
+
+    var title: String {
+        switch status { case .verified: "verified"; case .failed: "failed"; case .unknown: "unknown" }
+    }
+}
+
+struct CameraSlotWriteResult: Equatable, Sendable {
+    enum Status: Equatable, Sendable { case verified, failed, unknown }
+    let slot: CameraSlot
+    let status: Status
+    let properties: [CameraPropertyWriteDetail]
+    let message: String?
+
+    var title: String {
+        switch status { case .verified: "verified"; case .failed: "failed"; case .unknown: "unknown" }
+    }
+    var symbol: String {
+        switch status { case .verified: "checkmark.circle.fill"; case .failed: "xmark.circle.fill"; case .unknown: "questionmark.circle.fill" }
+    }
+}
+
+@MainActor
+protocol CameraPropertyBackend: AnyObject {
+    func readProperty(_ propertyCode: UInt16) async throws -> Data
+    func writeProperty(_ propertyCode: UInt16, value: Data) async throws
+}
+
+@MainActor
+enum CameraRecipeWriteCoordinator {
+    static func write(
+        slot: CameraSlot,
+        values: [UInt16: Data],
+        confirmation: CameraSlotOverwriteConfirmation,
+        backend: any CameraPropertyBackend
+    ) async throws -> CameraSlotWriteResult {
+        if let error = CameraSlotWriteValidator.validationError(
+            slot: slot,
+            properties: values,
+            supportedPropertyCodes: Set(values.keys),
+            confirmation: confirmation
+        ) { throw error }
+
+        var backup: [UInt16: Data] = [:]
+        do {
+            for code in values.keys.sorted() { backup[code] = try await backend.readProperty(code) }
+        } catch {
+            return CameraSlotWriteResult(
+                slot: slot, status: .failed,
+                properties: values.keys.sorted().map {
+                    CameraPropertyWriteDetail(propertyCode: $0, status: .failed, message: "Backup failed; this property was not written.")
+                },
+                message: "Backup could not be captured; no values were written and the original slot cannot be restored: \(error.localizedDescription)"
+            )
+        }
+
+        for code in values.keys.sorted() {
+            guard let value = values[code] else { continue }
+            do {
+                try await backend.writeProperty(code, value: value)
+                guard try await backend.readProperty(code) == value else {
+                    throw CameraServiceError.propertyVerificationFailed(code)
+                }
+            } catch {
+                let restored = await restore(backup, using: backend)
+                let status: CameraSlotWriteResult.Status = restored ? .failed : .unknown
+                let propertyStatus: CameraPropertyWriteDetail.Status = restored ? .failed : .unknown
+                return CameraSlotWriteResult(
+                    slot: slot, status: status,
+                    properties: values.keys.sorted().map {
+                        CameraPropertyWriteDetail(propertyCode: $0, status: propertyStatus, message: restored ? "The requested value was not applied; the original was restored." : error.localizedDescription)
+                    },
+                    message: restored ? "Write failed and original values were read back after restoration." : "Write outcome is unknown; original values could not be confirmed after interruption."
+                )
+            }
+        }
+        return CameraSlotWriteResult(
+            slot: slot, status: .verified,
+            properties: values.keys.sorted().map { CameraPropertyWriteDetail(propertyCode: $0, status: .verified, message: nil) },
+            message: "Original values were backed up; every written value matched camera read-back."
+        )
+    }
+
+    private static func restore(_ values: [UInt16: Data], using backend: any CameraPropertyBackend) async -> Bool {
+        for code in values.keys.sorted() {
+            guard let value = values[code] else { continue }
+            do {
+                try await backend.writeProperty(code, value: value)
+            } catch {
+                // Read-back below decides whether the original value is restored.
+            }
+            do {
+                guard try await backend.readProperty(code) == value else { return false }
+            } catch { return false }
+        }
+        return true
+    }
+}
+
 enum CameraSlot: UInt8, CaseIterable, Sendable {
     case c1 = 1
     case c2 = 2
@@ -204,12 +374,14 @@ protocol CameraService: AnyObject {
         _ recipe: RecipeTransport,
         to slot: CameraSlot,
         confirmation: CameraSlotOverwriteConfirmation
-    ) async throws -> CameraSlotSnapshot
+    ) async throws -> CameraSlotWriteResult
+    func writePreflight(slot: CameraSlot, occupancy: CameraSlotOccupancy, settingKeys: [String]) -> CameraRecipeWritePreflight
     func writeRecipe(
         to slot: CameraSlot,
         properties: [UInt16: Data],
+        settingKeys: [String],
         supportedPropertyCodes: Set<UInt16>,
         confirmation: CameraSlotOverwriteConfirmation
-    ) async throws -> CameraSlotSnapshot
+    ) async throws -> CameraSlotWriteResult
     func closeSession() async throws
 }

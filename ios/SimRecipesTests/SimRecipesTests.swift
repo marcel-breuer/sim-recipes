@@ -1093,6 +1093,111 @@ final class SimRecipesTests: XCTestCase {
         )
     }
 
+    func testWriteRegistryBlocksUnvalidatedModelFirmwareSlotAndSetting() {
+        let registry = CameraRecipeWriteRegistry(profiles: [
+            CameraValidatedWriteProfile(
+                modelID: "test-camera", firmwareVersion: "1.0",
+                slots: [.c1: ["film_simulation": CameraValidatedPropertyEncoding(propertyCode: 0x9000, encodingID: "test-only")]]
+            )
+        ])
+
+        XCTAssertEqual(registry.profiles.count, 1)
+        XCTAssertTrue(CameraRecipeWriteRegistry.production.profiles.isEmpty)
+        XCTAssertEqual(registry.availability(modelID: "other-camera", firmwareVersion: "1.0", slot: .c1, settingKeys: ["film_simulation"]).blockingReason, "Camera model other-camera has no validated write profile.")
+        XCTAssertEqual(registry.availability(modelID: "test-camera", firmwareVersion: "2.0", slot: .c1, settingKeys: ["film_simulation"]).blockingReason, "Firmware 2.0 is not validated for camera model test-camera.")
+        XCTAssertEqual(registry.availability(modelID: "test-camera", firmwareVersion: "1.0", slot: .c2, settingKeys: ["film_simulation"]).blockingReason, "Slot C2 is not validated for writes.")
+        XCTAssertEqual(registry.availability(modelID: "test-camera", firmwareVersion: "1.0", slot: .c1, settingKeys: ["grain_effect"]).blockingReason, "Write encodings are not validated for: grain_effect.")
+        XCTAssertEqual(registry.availability(modelID: "test-camera", firmwareVersion: "1.0", slot: .c1, settingKeys: ["film_simulation"]), .enabled)
+    }
+
+    @MainActor
+    func testCameraServiceAcceptsInjectedWriteProfileForPreflightOnly() {
+        let registry = CameraRecipeWriteRegistry(profiles: [
+            CameraValidatedWriteProfile(
+                modelID: "test-camera", firmwareVersion: "1.0",
+                slots: [.c1: ["film_simulation": CameraValidatedPropertyEncoding(propertyCode: 0x9000, encodingID: "test-only")]]
+            )
+        ])
+        let service = ImageCaptureCameraService(writeRegistry: registry, cameraModelID: "test-camera", firmwareVersion: "1.0")
+        XCTAssertEqual(service.recipeWriteAvailability, .enabled)
+        let unsupportedSlot = service.writePreflight(slot: .c2, occupancy: .unknown, settingKeys: ["film_simulation"])
+        XCTAssertEqual(unsupportedSlot.availability.blockingReason, "Slot C2 is not validated for writes.")
+        let partial = service.writePreflight(slot: .c1, occupancy: .unknown, settingKeys: ["film_simulation", "grain_effect"])
+        XCTAssertEqual(partial.availability.blockingReason, "Write encodings are not validated for: grain_effect.")
+        XCTAssertEqual(partial.settingsToWrite, ["film_simulation"])
+        XCTAssertEqual(partial.skippedSettings, ["grain_effect"])
+    }
+
+    @MainActor
+    func testWriteCoordinatorCapturesBackupBeforeWriting() async throws {
+        let backend = FakeCameraPropertyBackend(values: [0x9000: Data([1])])
+        let result = try await CameraRecipeWriteCoordinator.write(
+            slot: .c1, values: [0x9000: Data([2])], confirmation: CameraSlotOverwriteConfirmation(slot: .c1), backend: backend
+        )
+
+        XCTAssertEqual(backend.events, ["read:36864", "write:36864", "read:36864"])
+        XCTAssertEqual(result.status, .verified)
+    }
+
+    @MainActor
+    func testWriteCoordinatorReportsBackupFailureWithoutWriting() async throws {
+        let backend = FakeCameraPropertyBackend(values: [0x9000: Data([1])])
+        backend.failBackupFor = 0x9000
+        let result = try await CameraRecipeWriteCoordinator.write(
+            slot: .c1, values: [0x9000: Data([2])], confirmation: CameraSlotOverwriteConfirmation(slot: .c1), backend: backend
+        )
+        XCTAssertEqual(result.status, .failed)
+        XCTAssertTrue(result.message?.contains("cannot be restored") == true)
+        XCTAssertEqual(result.properties.map(\.status), [.failed])
+        XCTAssertFalse(backend.events.contains(where: { $0.hasPrefix("write:") }))
+    }
+
+    @MainActor
+    func testWriteCoordinatorRejectsMismatchedConfirmation() async {
+        let backend = FakeCameraPropertyBackend(values: [0x9000: Data([1])])
+        do {
+            _ = try await CameraRecipeWriteCoordinator.write(
+                slot: .c1, values: [0x9000: Data([2])], confirmation: CameraSlotOverwriteConfirmation(slot: .c2), backend: backend
+            )
+            XCTFail("Mismatched confirmation must be rejected.")
+        } catch let error as CameraServiceError {
+            XCTAssertEqual(error.localizedDescription, CameraServiceError.confirmationDoesNotMatchSlot.localizedDescription)
+        } catch { XCTFail("Unexpected error: \(error)") }
+        XCTAssertTrue(backend.events.isEmpty)
+    }
+
+    @MainActor
+    func testWriteCoordinatorReportsReadbackMismatchAsFailedAfterRestore() async throws {
+        let backend = FakeCameraPropertyBackend(values: [0x9000: Data([1])])
+        backend.mismatchReadbackOnceFor = 0x9000
+        let result = try await CameraRecipeWriteCoordinator.write(
+            slot: .c1, values: [0x9000: Data([2])], confirmation: CameraSlotOverwriteConfirmation(slot: .c1), backend: backend
+        )
+        XCTAssertEqual(result.status, .failed)
+        XCTAssertEqual(backend.values[0x9000], Data([1]))
+    }
+
+    @MainActor
+    func testWriteCoordinatorReportsDisconnectMidWriteAsUnknown() async throws {
+        let backend = FakeCameraPropertyBackend(values: [0x9000: Data([1])])
+        backend.disconnectAfterWrite = true
+        let result = try await CameraRecipeWriteCoordinator.write(
+            slot: .c1, values: [0x9000: Data([2])], confirmation: CameraSlotOverwriteConfirmation(slot: .c1), backend: backend
+        )
+        XCTAssertEqual(result.status, .unknown)
+        XCTAssertNotNil(result.properties.first(where: { $0.propertyCode == 0x9000 }))
+    }
+
+    @MainActor
+    func testWriteCoordinatorVerifiesOnlyAfterMatchingReadback() async throws {
+        let backend = FakeCameraPropertyBackend(values: [0x9000: Data([1])])
+        let result = try await CameraRecipeWriteCoordinator.write(
+            slot: .c1, values: [0x9000: Data([2])], confirmation: CameraSlotOverwriteConfirmation(slot: .c1), backend: backend
+        )
+        XCTAssertEqual(result.status, .verified)
+        XCTAssertEqual(result.properties.map(\.status), [.verified])
+    }
+
     @MainActor
     func testCameraTransferLoadsServiceSlotsAndRequiresOverwriteConfirmation() async throws {
         let camera = CameraDescriptor(
@@ -1158,15 +1263,24 @@ final class SimRecipesTests: XCTestCase {
     @MainActor
     func testImageCaptureAdapterRejectsUnvalidatedRecipeWrites() async {
         let service = ImageCaptureCameraService()
+        let plan = service.writePreflight(slot: .c1, occupancy: .unknown, settingKeys: ["film_simulation"])
+        XCTAssertEqual(plan.slot, .c1)
+        XCTAssertEqual(plan.occupancy, .unknown)
+        XCTAssertTrue(plan.settingsToWrite.isEmpty)
+        XCTAssertEqual(plan.skippedSettings, ["film_simulation"])
+        XCTAssertNotNil(plan.availability.blockingReason)
+        if case .cannotRestore = plan.backup {} else { XCTFail("Unvalidated backup behavior must be explicit.") }
 
         do {
-            _ = try await service.writeRecipe(
+            let result = try await service.writeRecipe(
                 to: .c1,
                 properties: [0xD192: Data([1])],
+                settingKeys: ["film_simulation"],
                 supportedPropertyCodes: [0xD192],
                 confirmation: CameraSlotOverwriteConfirmation(slot: .c1)
             )
-            XCTFail("An unvalidated camera write must be rejected.")
+            XCTAssertEqual(result.status, .failed)
+            XCTAssertTrue(result.message?.contains("cannot safely encode") == true)
         } catch let error as CameraServiceError {
             XCTAssertEqual(
                 error.localizedDescription,
