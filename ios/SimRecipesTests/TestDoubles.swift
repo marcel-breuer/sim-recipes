@@ -108,22 +108,63 @@ final class StubCameraService: CameraService {
         _ recipe: RecipeTransport,
         to slot: CameraSlot,
         confirmation: CameraSlotOverwriteConfirmation
-    ) async throws -> CameraSlotSnapshot {
+    ) async throws -> CameraSlotWriteResult {
         if let transferError {
             throw transferError
         }
         transferredRecipeID = recipe.id
-        return CameraSlotSnapshot(slot: slot, properties: [:])
+        return CameraSlotWriteResult(slot: slot, status: .verified, properties: [], message: nil)
+    }
+    func writePreflight(slot: CameraSlot, occupancy: CameraSlotOccupancy, settingKeys: [String]) -> CameraRecipeWritePreflight {
+        CameraRecipeWritePreflight(slot: slot, occupancy: occupancy, availability: .enabled, settingsToWrite: settingKeys, skippedSettings: [], backup: .captured)
     }
     func writeRecipe(
         to slot: CameraSlot,
         properties: [UInt16: Data],
+        settingKeys: [String],
         supportedPropertyCodes: Set<UInt16>,
         confirmation: CameraSlotOverwriteConfirmation
-    ) async throws -> CameraSlotSnapshot {
-        CameraSlotSnapshot(slot: slot, properties: properties)
+    ) async throws -> CameraSlotWriteResult {
+        CameraSlotWriteResult(
+            slot: slot, status: .verified,
+            properties: properties.keys.map { CameraPropertyWriteDetail(propertyCode: $0, status: .verified, message: nil) },
+            message: nil
+        )
     }
     func closeSession() async throws {
         sessionState = .disconnected
+    }
+}
+
+@MainActor
+final class FakeCameraPropertyBackend: CameraPropertyBackend {
+    var values: [UInt16: Data]
+    var events: [String] = []
+    var failBackupFor: UInt16?
+    var mismatchReadbackOnceFor: UInt16?
+    var disconnectAfterWrite = false
+    private var didMismatch = false
+    private var disconnected = false
+    private var writtenCodes: Set<UInt16> = []
+
+    init(values: [UInt16: Data] = [:]) { self.values = values }
+
+    func readProperty(_ propertyCode: UInt16) async throws -> Data {
+        events.append("read:\(propertyCode)")
+        if disconnected || failBackupFor == propertyCode { throw CameraServiceError.sessionNotOpen }
+        if mismatchReadbackOnceFor == propertyCode, writtenCodes.contains(propertyCode), !didMismatch {
+            didMismatch = true
+            return Data([0xFF])
+        }
+        guard let value = values[propertyCode] else { throw CameraServiceError.invalidPTPResponse }
+        return value
+    }
+
+    func writeProperty(_ propertyCode: UInt16, value: Data) async throws {
+        events.append("write:\(propertyCode)")
+        if disconnected { throw CameraServiceError.sessionNotOpen }
+        values[propertyCode] = value
+        writtenCodes.insert(propertyCode)
+        if disconnectAfterWrite { disconnected = true }
     }
 }

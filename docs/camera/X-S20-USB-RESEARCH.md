@@ -74,6 +74,46 @@ It does not automatically select C1-C4, write a slot selector, encode recipe
 values, or report a successful recipe transfer. This is intentional until the
 hardware plan below is completed.
 
+## Recipe-write safeguards (software only; hardware validation not performed)
+
+`CameraRecipeWriteRegistry.production` is intentionally empty. A write profile
+must match the exact camera model and firmware and list each writable custom
+slot plus each setting's validated property code and encoding identifier. The
+registry rejects an unknown model, firmware, slot, or setting with a specific
+reason. Catalog compatibility or PTP support is not evidence for a write
+encoding.
+
+The transfer preflight names the target slot, whether its contents are known
+occupied, empty, or unknown, settings that can be written, settings skipped
+because they are not validated, and whether a backup can be restored. The UI
+requires confirmation for the selected slot. Before any mutation, the writer
+reads and retains all original property values; if any read fails, it reports
+that the slot cannot be restored and does not write. Each property write is
+read back and compared byte-for-byte. A mismatch or rejected write is failed
+when read-back confirms the original values were restored; a disconnect or
+other interruption without that evidence is unknown. Only a full matching
+read-back is verified.
+
+No model, firmware, slot, property code, or setting encoding is currently in
+the production registry. The implementation and injected tests do not count as
+hardware evidence. Keep writes disabled until the record below is completed
+for a real camera and reviewed.
+
+### Hardware validation record — NOT YET PERFORMED
+
+- Camera model:
+- Camera firmware version:
+- iPhone / iOS version:
+- Connection mode and USB cable:
+- Sacrificial custom slot:
+- Settings and raw property codes/encodings tested:
+- Original slot backup captured and independently restored:
+- Read-back values and comparison result:
+- Failure behavior (rejection, partial write, disconnect):
+- Recovery / rollback read-back result:
+- Raw PTP request and response evidence location:
+- Validation date and reviewer:
+
 ## Hardware validation plan
 
 Record the camera firmware, iPhone/iOS version, cable, USB mode, device

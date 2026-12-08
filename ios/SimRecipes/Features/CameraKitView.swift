@@ -171,17 +171,24 @@ final class CameraKitViewModel: ObservableObject {
         items[index].result = .writing
         errorMessage = nil
         do {
-            let snapshot = try await cameraService.transferRecipe(
+            let writeResult = try await cameraService.transferRecipe(
                 next.recipe,
                 to: slot,
                 confirmation: CameraSlotOverwriteConfirmation(slot: slot)
             )
-            guard snapshot.slot == slot else {
+            guard writeResult.slot == slot else {
                 items[index].result = .unknown("The camera response reported a different slot.")
                 return
             }
-            items[index].result = .verified
-            unverifiedSlotContents.remove(slot)
+            switch writeResult.status {
+            case .verified:
+                items[index].result = .verified
+                unverifiedSlotContents.remove(slot)
+            case .failed:
+                items[index].result = .failed(writeResult.message ?? "Camera write failed.")
+            case .unknown:
+                items[index].result = .unknown(writeResult.message ?? "Camera write outcome is unknown.")
+            }
         } catch CameraServiceError.recipeTransferEncodingUnavailable {
             items[index].result = .failed("Recipe transfer encoding is not verified for this camera. No write was attempted.")
         } catch {

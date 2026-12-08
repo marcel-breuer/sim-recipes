@@ -2,7 +2,7 @@ import Foundation
 @preconcurrency import ImageCaptureCore
 
 @MainActor
-final class ImageCaptureCameraService: NSObject, CameraService {
+final class ImageCaptureCameraService: NSObject, CameraService, CameraPropertyBackend {
     private let browser: ICDeviceBrowser
     private var devicesByID: [String: ICCameraDevice] = [:]
     private var activeCamera: ICCameraDevice?
@@ -10,12 +10,23 @@ final class ImageCaptureCameraService: NSObject, CameraService {
 
     private(set) var discoveredCameras: [CameraDescriptor] = []
     private(set) var sessionState: CameraSessionState = .disconnected
-    let recipeWriteAvailability = CameraRecipeWriteAvailability.blocked(
-        reason: "Recipe writes are disabled until X-S20 firmware, slot behavior, setting encodings, backup, and read-back recovery are verified on real hardware."
-    )
+    private let writeRegistry: CameraRecipeWriteRegistry
+    private let cameraModelID: String
+    private let firmwareVersion: String?
+    var recipeWriteAvailability: CameraRecipeWriteAvailability {
+        writeRegistry.availability(modelID: cameraModelID, firmwareVersion: firmwareVersion, slot: .c1, settingKeys: [])
+    }
 
-    init(browser: ICDeviceBrowser = ICDeviceBrowser()) {
+    init(
+        browser: ICDeviceBrowser = ICDeviceBrowser(),
+        writeRegistry: CameraRecipeWriteRegistry = .production,
+        cameraModelID: String = "fujifilm-x-s20",
+        firmwareVersion: String? = nil
+    ) {
         self.browser = browser
+        self.writeRegistry = writeRegistry
+        self.cameraModelID = cameraModelID
+        self.firmwareVersion = firmwareVersion
         super.init()
         browser.delegate = self
         browser.browsedDeviceTypeMask = ICDeviceTypeMask.camera
@@ -136,30 +147,55 @@ final class ImageCaptureCameraService: NSObject, CameraService {
         _ recipe: RecipeTransport,
         to slot: CameraSlot,
         confirmation: CameraSlotOverwriteConfirmation
-    ) async throws -> CameraSlotSnapshot {
+    ) async throws -> CameraSlotWriteResult {
         // The X-S20 vendor-property value encodings are not hardware-verified.
         // Refuse to manufacture a payload instead of claiming a successful write.
         _ = (recipe, slot, confirmation)
-        throw CameraServiceError.recipeTransferEncodingUnavailable
+        return CameraSlotWriteResult(
+            slot: slot, status: .failed, properties: [],
+            message: CameraServiceError.recipeTransferEncodingUnavailable.localizedDescription
+        )
+    }
+
+    func writePreflight(slot: CameraSlot, occupancy: CameraSlotOccupancy, settingKeys: [String]) -> CameraRecipeWritePreflight {
+        let profile = writeRegistry.profile(modelID: cameraModelID, firmwareVersion: firmwareVersion)
+        let encodings = profile?.slots[slot] ?? [:]
+        let writable = settingKeys.filter { encodings[$0] != nil }
+        let skipped = settingKeys.filter { encodings[$0] == nil }
+        return CameraRecipeWritePreflight(
+            slot: slot, occupancy: occupancy,
+            availability: writeRegistry.availability(
+                modelID: cameraModelID, firmwareVersion: firmwareVersion, slot: slot, settingKeys: settingKeys
+            ),
+            settingsToWrite: writable,
+            skippedSettings: skipped,
+            backup: .cannotRestore("The camera slot backup has not been validated; no values can currently be restored.")
+        )
     }
 
     func writeRecipe(
         to slot: CameraSlot,
         properties: [UInt16: Data],
+        settingKeys: [String],
         supportedPropertyCodes: Set<UInt16>,
         confirmation: CameraSlotOverwriteConfirmation
-    ) async throws -> CameraSlotSnapshot {
-        guard recipeWriteAvailability == .enabled else {
-            throw CameraServiceError.recipeTransferEncodingUnavailable
-        }
-
-        if let validationError = CameraSlotWriteValidator.validationError(
-            slot: slot,
-            properties: properties,
-            supportedPropertyCodes: supportedPropertyCodes,
-            confirmation: confirmation
-        ) {
-            throw validationError
+    ) async throws -> CameraSlotWriteResult {
+        if confirmation.slot != slot { throw CameraServiceError.confirmationDoesNotMatchSlot }
+        guard let profile = writeRegistry.profile(modelID: cameraModelID, firmwareVersion: firmwareVersion),
+        let encodings = profile.slots[slot],
+        writeRegistry.availability(
+            modelID: cameraModelID, firmwareVersion: firmwareVersion, slot: slot, settingKeys: settingKeys
+        ) == .enabled,
+        !properties.isEmpty,
+        Set(properties.keys).isSubset(of: Set(settingKeys.compactMap { encodings[$0]?.propertyCode })),
+        Set(properties.keys).isSubset(of: supportedPropertyCodes) else {
+            return CameraSlotWriteResult(
+                slot: slot, status: .failed,
+                properties: properties.keys.sorted().map {
+                    CameraPropertyWriteDetail(propertyCode: $0, status: .failed, message: CameraServiceError.recipeTransferEncodingUnavailable.localizedDescription)
+                },
+                message: CameraServiceError.recipeTransferEncodingUnavailable.localizedDescription
+            )
         }
 
         let selectedSlotData = try await readProperty(0xD18C)
@@ -171,44 +207,12 @@ final class ImageCaptureCameraService: NSObject, CameraService {
             throw CameraServiceError.requestedSlotIsNotSelected(expected: slot, actual: selectedSlot)
         }
 
-        var originalValues: [UInt16: Data] = [:]
-
-        do {
-            for propertyCode in properties.keys {
-                originalValues[propertyCode] = try await readProperty(propertyCode)
-            }
-
-            for propertyCode in properties.keys.sorted() {
-                guard let value = properties[propertyCode] else {
-                    continue
-                }
-
-                try await writeProperty(propertyCode, value: value)
-                let readBack = try await readProperty(propertyCode)
-                guard readBack == value else {
-                    throw CameraServiceError.propertyVerificationFailed(propertyCode)
-                }
-            }
-        } catch {
-            do {
-                for propertyCode in originalValues.keys.sorted() {
-                    guard let originalValue = originalValues[propertyCode] else {
-                        continue
-                    }
-
-                    try await writeProperty(propertyCode, value: originalValue)
-                }
-            } catch {
-                throw CameraServiceError.rollbackFailed
-            }
-
-            throw error
-        }
-
-        return try await readSelectedSlot(slot, propertyCodes: Array(properties.keys))
+        return try await CameraRecipeWriteCoordinator.write(
+            slot: slot, values: properties, confirmation: confirmation, backend: self
+        )
     }
 
-    private func writeProperty(_ propertyCode: UInt16, value: Data) async throws {
+    func writeProperty(_ propertyCode: UInt16, value: Data) async throws {
         let command = PTPCommand.setDevicePropValue(
             propertyCode: propertyCode,
             transactionID: nextTransactionID
