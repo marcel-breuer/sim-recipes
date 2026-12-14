@@ -36,6 +36,10 @@ updates:
           - "*"
   - package-ecosystem: "docker-compose"
     directory: /docker
+    ignore:
+      # Major Postgres bump needs pg_upgrade/dump+restore; the data volume is not auto-migrated.
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
     patterns:
       - "*"
     multi-ecosystem-group: all-dependencies
