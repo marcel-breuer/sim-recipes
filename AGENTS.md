@@ -55,11 +55,9 @@ Expected structure:
 /
 ├── ios/
 ├── backend/
-├── docker/
+├── docker/              # docker-compose.yml, Dockerfile
 ├── docs/
 ├── .github/
-├── docker/
-│   └── docker-compose.yml
 ├── AGENTS.md
 ├── PROJECT_SPEC.md
 └── README.md
@@ -99,7 +97,7 @@ Every functional backend change should include appropriate automated tests. Crit
 - likes/views/download accounting;
 - camera capability API behavior.
 
-Use Laravel Pint and static analysis (Larastan/PHPStan) once configured.
+Run Laravel Pint (`pint --test`) and PHPStan (`phpstan analyse`, config in `backend/phpstan.neon`) locally. CI does not run them.
 
 ## 6. iOS conventions
 
@@ -188,22 +186,12 @@ An issue is done only when:
 
 ## 12. CI/CD pipeline
 
-Status as of 2026-12-04.
+Workflows in `.github/workflows/`:
+- `backend.yml`: PHPUnit against PostgreSQL 17 on PHP 8.6. Builds the landing-page assets and fails if the committed `public/css/landing.css` differs from the build output.
+- `ios.yml`: Xcode build and unit tests (`SimRecipesTests`) on an iPhone simulator.
+- `docker.yml`: Compose config check, image build, and stack smoke test (health endpoint, storage write permission, seeder).
+- `dependabot-auto-merge.yml`: uses `pull_request_target` for `dependabot[bot]` PRs only. It enables auto-merge for patch and minor updates after the head's Actions runs pass. Keep it limited to trusted event metadata and GitHub API calls; never check out, build, or run pull request code there. Pin third-party actions to a full commit SHA.
 
-Retained workflows:
-- `.github/workflows/backend.yml` ("Backend tests"): Laravel unit and feature tests with PHPUnit against PostgreSQL 17. It also builds the landing-page assets and fails if the committed `public/css/landing.css` differs from the build output.
-- `.github/workflows/ios.yml` ("iOS quality"): Xcode build and unit tests (`SimRecipesTests`) on an iPhone simulator.
-- `.github/workflows/docker.yml` ("Docker quality"): Compose configuration check, image build, and a smoke test of the stack (health endpoint, storage write permission, seeder). Kept because the smoke test is an integration-level end-to-end check.
-- `.github/workflows/dependabot-auto-merge.yml`: uses `pull_request_target` only for `dependabot[bot]` pull requests and enables auto-merge only for patch and minor updates. It polls the pull request head's Actions runs and fails on failed runs before requesting auto-merge; repository merge rules still control the final merge. It does not check out or execute pull request code, and its third-party metadata action is pinned to a full commit SHA. Its job-scoped token has `actions: read` to poll runs and `contents: write` plus `pull-requests: write` to enable auto-merge. Keep it limited to trusted event metadata and GitHub API operations; never check out, build, or run pull request code here.
-
-Removed workflows:
-- `.github/workflows/monitor-braces-advisory.yml`: scheduled job that polls a security advisory. Advisory check only.
-
-Removed steps from the backend workflow:
-- Composer validation (`composer validate --strict`): lint-style configuration check.
-- Laravel Pint (`pint --test`): formatting check.
-- PHPStan (`phpstan analyse`): static analysis.
-
-Unchanged: `.github/dependabot.yml` (version-update configuration, not a workflow).
+CI does not run Composer validation, Pint, or PHPStan.
 
 Rule: before every pull request, run all pipeline steps that cover the changed area locally (backend: Composer install, landing-asset build, PHPUnit; iOS: `xcodebuild test`; Docker: Compose config and build when infrastructure changes).
