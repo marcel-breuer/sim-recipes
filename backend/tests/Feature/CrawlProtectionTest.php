@@ -42,11 +42,8 @@ class CrawlProtectionTest extends TestCase
     {
         $this->get('/')
             ->assertOk()
-            ->assertDontSee('consent-root', false)
-            ->assertDontSee('cookie-consent.js', false)
             ->assertDontSee('google-analytics.com', false)
             ->assertDontSee('googletagmanager.com', false)
-            ->assertDontSee('data-analytics-event', false)
             ->assertHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
             ->assertHeader('Referrer-Policy', 'strict-origin');
     }

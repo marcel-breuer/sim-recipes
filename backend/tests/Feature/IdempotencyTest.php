@@ -45,7 +45,6 @@ class IdempotencyTest extends TestCase
 
     public function test_failed_requests_are_not_stored_and_keys_are_scoped_per_user(): void
     {
-        $camera = CameraModel::create(['manufacturer' => 'Fujifilm', 'name' => 'X-S20', 'slug' => 'x-s20']);
         $headers = ['Idempotency-Key' => 'shared-key-0003'];
 
         Sanctum::actingAs(User::factory()->create(), ['*']);
@@ -56,7 +55,6 @@ class IdempotencyTest extends TestCase
         $this->postJson('/api/v1/collections', ['name' => 'Other user'], $headers)
             ->assertCreated()
             ->assertHeaderMissing('Idempotent-Replayed');
-        self::assertNotNull($camera);
     }
 
     public function test_malformed_keys_are_rejected_and_requests_without_a_key_are_unchanged(): void
