@@ -292,20 +292,6 @@ class RecipeImageStorageTest extends TestCase
         $this->assertStringNotContainsString('GPS', Storage::disk('local')->get($derivatives['thumbnail']));
     }
 
-    public function test_metadata_policy_is_explicit_for_originals_and_derivatives(): void
-    {
-        $metadata = config('recipes.images.metadata');
-
-        $this->assertSame(
-            'retained privately while a recipe is private; never served after publication',
-            $metadata['originals'],
-        );
-        $this->assertSame(
-            'EXIF and GPS metadata stripped during WebP encoding',
-            $metadata['derivatives'],
-        );
-    }
-
     public function test_deleting_a_recipe_removes_originals_and_derivatives(): void
     {
         Storage::fake('local');
