@@ -1,7 +1,7 @@
 # Development conventions
 
-SimRecipes is developed as a private, proprietary monorepo. The repository
-does not grant an open-source license.
+SimRecipes is developed as a proprietary monorepo. The source is public, but
+the repository does not grant an open-source license.
 
 ## Branches and commits
 
