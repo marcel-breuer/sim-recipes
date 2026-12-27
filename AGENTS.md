@@ -190,7 +190,7 @@ Workflows in `.github/workflows/`:
 - `backend.yml`: PHPUnit against PostgreSQL 17 on PHP 8.6. Builds the landing-page assets and fails if the committed `public/css/landing.css` differs from the build output.
 - `ios.yml`: Xcode build and unit tests (`SimRecipesTests`) on an iPhone simulator.
 - `docker.yml`: Compose config check, image build, and stack smoke test (health endpoint, storage write permission, seeder).
-- `dependabot-auto-merge.yml`: uses `pull_request_target` for `dependabot[bot]` PRs only. It enables auto-merge for patch and minor updates after the head's Actions runs pass. Keep it limited to trusted event metadata and GitHub API calls; never check out, build, or run pull request code there. Pin third-party actions to a full commit SHA.
+- `dependabot-auto-merge.yml`: uses `pull_request` for `dependabot[bot]` PRs only. It enables auto-merge for all Dependabot updates, including major updates, after the head's Actions runs pass. Keep it limited to trusted event metadata and GitHub API calls; never check out, build, or run pull request code there. Pin third-party actions to a full commit SHA.
 
 CI does not run Composer validation, Pint, or PHPStan.
 
