@@ -4,7 +4,7 @@
     "type": "project",
     "description": "The SimRecipes versioned Laravel REST API.",
     "keywords": ["laravel", "framework"],
-    "license": "proprietary",
+    "license": "MIT",
     "require": {
         "php": "^8.3",
         "firebase/php-jwt": "^7.0",

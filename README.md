@@ -61,6 +61,6 @@ For the app, open `ios/SimRecipes.xcodeproj` in Xcode and run the `SimRecipes` s
 
 ## License
 
-The source code is public, but no open-source license has been granted. All rights are reserved. The example photo is documented in [Example photography](docs/EXAMPLE_PHOTOS.md).
+SimRecipes is available under the [MIT license](LICENSE). The bundled `ui-polish` agent skill has its own [CC BY 4.0 license](.agents/skills/ui-polish/LICENSE). The example photo is documented in [Example photography](docs/EXAMPLE_PHOTOS.md).
 
 SimRecipes is not affiliated with FUJIFILM Corporation.
