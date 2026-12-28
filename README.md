@@ -2,7 +2,11 @@
 
 An iOS app and API for Fujifilm film simulation recipes. Create your own recipes, find recipes from other photographers, and keep them available offline.
 
-![A quiet stone street at blue hour with warm window light](backend/public/images/example-street.jpg)
+| Explore | Recipe | Library |
+| :---: | :---: | :---: |
+| <img src="docs/images/app-explore.jpg" width="250" alt="Explore screen with a search field, Popular and New tabs, and recipe cards with example photos and tags"> | <img src="docs/images/app-recipe.jpg" width="250" alt="Recipe screen for Blue Hour Lanterns with an example photo, a description, view and like counts, and the camera model"> | <img src="docs/images/app-library.jpg" width="250" alt="Library screen with six saved recipes, each with a small photo and its sync status"> |
+
+The screenshots show sample data, based on one [example photo](backend/public/images/example-street.jpg).
 
 > [!NOTE]
 > SimRecipes is in development and has no public release yet. The first version targets the Fujifilm X-S20. Writing recipes to the camera over USB-C is experimental and has not been fully validated on real hardware.
