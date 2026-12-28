@@ -1745,17 +1745,25 @@ final class ReadmeScreenshotTests: XCTestCase {
                 "A sample monochrome recipe.", ["monochrome", "architecture"],
                 RecipeExampleContext(subjects: ["architecture"], lighting: ["low_light"], looks: ["monochrome"]),
                 CGRect(x: 480, y: 280, width: 642, height: 428),
-                settings("ACROS", highlight: 1, shadow: 2, color: nil), (96, 17, 6)
+                [RecipeSettingTransport(key: "film_simulation", value: .string("ACROS"))], (96, 17, 6)
             ),
             try await recipe(
                 "sample-cinema", "Soft Evening Cinema", "Muted color with gentle contrast",
                 "A sample recipe with a soft look.", ["cinematic", "muted"],
                 RecipeExampleContext(subjects: ["travel"], lighting: ["artificial"], looks: ["cinematic", "muted"]),
-                CGRect(x: 0, y: 380, width: 700, height: 466),
+                CGRect(x: 130, y: 310, width: 540, height: 360),
                 settings("ETERNA/CINEMA", highlight: -1, shadow: -1, color: -2), (74, 11, 4)
             )
         ]
-        client.library = client.feed
+        let extra = RecipeExampleContext(subjects: ["street"], lighting: ["blue_hour"], looks: ["neutral"])
+        client.library = client.feed + [
+            try await recipe("sample-village", "Old Town Neutral", "Natural color", "A sample recipe.", ["travel"], extra,
+                CGRect(x: 520, y: 520, width: 480, height: 320), settings("REALA ACE", highlight: 0, shadow: 0, color: 0), (60, 8, 3)),
+            try await recipe("sample-garden", "Garden Wall Vivid", "Strong color", "A sample recipe.", ["vivid"], extra,
+                CGRect(x: 760, y: 680, width: 362, height: 242), settings("VELVIA", highlight: 0, shadow: 1, color: 1), (50, 7, 2)),
+            try await recipe("sample-window", "Window Light Negative", "Warm negative look", "A sample recipe.", ["warm"], extra,
+                CGRect(x: 200, y: 620, width: 420, height: 280), settings("CLASSIC NEG", highlight: 0, shadow: 0, color: 1), (40, 5, 1))
+        ]
 
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
@@ -1783,6 +1791,11 @@ final class ReadmeScreenshotTests: XCTestCase {
             list.delegate?.collectionView?(list, didSelectItemAt: IndexPath(item: 0, section: 0))
             try await Task.sleep(for: .seconds(4))
             try shoot(window, "detail-pushed")
+            for scroll in scrollViews(in: window) where scroll.contentSize.height > scroll.bounds.height && !(scroll is UICollectionView) {
+                scroll.setContentOffset(CGPoint(x: 0, y: 560), animated: false)
+            }
+            try await Task.sleep(for: .seconds(2))
+            try shoot(window, "detail-settings")
         }
 
         let repository = RecipeRepository(apiClient: client, localStore: try LocalRecipeStore(inMemory: true))
@@ -1834,6 +1847,10 @@ final class ReadmeScreenshotTests: XCTestCase {
         let output = URL(fileURLWithPath: "/tmp/readme-shots", isDirectory: true)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         try XCTUnwrap(image.pngData()).write(to: output.appendingPathComponent("\(name).png"))
+    }
+
+    private func scrollViews(in view: UIView) -> [UIScrollView] {
+        ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews(in: $0) }
     }
 
     private func find<T: UIView>(_ type: T.Type, in view: UIView) -> T? {
