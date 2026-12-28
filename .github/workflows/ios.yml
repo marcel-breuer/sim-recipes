@@ -106,6 +106,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData"
             CODE_SIGNING_ALLOWED=NO
             CODE_SIGNING_REQUIRED=NO
+            -only-testing:SimRecipesTests/ReadmeScreenshotTests
           )
 
           if [[ "${{ steps.project.outputs.project_type }}" == "workspace" ]]; then
@@ -113,3 +114,11 @@ jobs:
           else
             xcodebuild -project "${{ steps.project.outputs.project_path }}" "${common_args[@]}" test
           fi
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots
+          path: /tmp/readme-shots/*.png
+          retention-days: 1

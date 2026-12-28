@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import SwiftUI
 import UIKit
 import XCTest
 @testable import SimRecipes
@@ -1638,5 +1639,213 @@ final class SimRecipesTests: XCTestCase {
                 allowedValues: nil, minimum: -4, maximum: 4, step: 1
             )
         ]
+    }
+}
+
+/// Throwaway: renders the real screens with synthetic data and writes PNG files.
+@MainActor
+final class ReadmeScreenshotTests: XCTestCase {
+    private final class SampleClient: APIClient {
+        var feed: [RecipeTransport] = []
+        var library: [RecipeTransport] = []
+        var photos: [String: Data] = [:]
+        var camera: SupportedCameraTransport!
+
+        func send<Response: Decodable>(_ request: APIRequest, responseType: Response.Type) async throws -> Response {
+            func page(_ recipes: [RecipeTransport]) -> RecipePageTransport {
+                RecipePageTransport(
+                    data: recipes,
+                    meta: RecipePageMetadata(currentPage: 1, lastPage: 1, perPage: 20, total: recipes.count),
+                    links: nil
+                )
+            }
+            let payload: Any
+            switch request.path {
+            case "cameras": payload = APIResponse(data: [camera!])
+            case "categories": payload = APIResponse(data: [CategoryTransport(id: "street", name: "Street", slug: "street")])
+            case "recipes":
+                payload = page(request.queryItems.contains { $0.value == "personal" } ? library : feed)
+            case let path where path.hasSuffix("/capabilities"): payload = APIResponse(data: camera.capabilities)
+            case let path where path.hasSuffix("/similar"): payload = APIResponse(data: Array(feed.dropFirst()))
+            default: throw APIClientError.invalidResponse
+            }
+            guard let response = payload as? Response else { throw APIClientError.invalidResponse }
+            return response
+        }
+
+        func download(_ request: APIRequest) async throws -> Data {
+            guard let id = request.path.split(separator: "/").last, let data = photos[String(id)] else {
+                throw APIClientError.invalidResponse
+            }
+            return data
+        }
+    }
+
+    func testCaptureScreens() async throws {
+        UserDefaults.standard.set(true, forKey: "simrecipes.onboarding.completed")
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let photo = try XCTUnwrap(UIImage(contentsOfFile: root.appendingPathComponent("backend/public/images/example-street.jpg").path))
+        let keys = ["film_simulation", "dynamic_range", "grain_effect", "white_balance_shift", "highlight_tone", "shadow_tone", "color", "sharpness"]
+        let capabilities = keys.map {
+            CameraCapabilityTransport(
+                id: $0, key: $0, displayName: $0.replacingOccurrences(of: "_", with: " ").capitalized,
+                valueType: "number", allowedValues: nil, minimum: nil, maximum: nil, step: nil
+            )
+        }
+        let client = SampleClient()
+        client.camera = SupportedCameraTransport(
+            id: "fujifilm-x-s20", manufacturer: "Fujifilm", name: "Fujifilm X-S20", slug: "fujifilm-x-s20", capabilities: capabilities
+        )
+
+        func settings(_ simulation: String, highlight: Double, shadow: Double, color: Double?) -> [RecipeSettingTransport] {
+            var result = [
+                RecipeSettingTransport(key: "film_simulation", value: .string(simulation)),
+                RecipeSettingTransport(key: "dynamic_range", value: .string("200%")),
+                RecipeSettingTransport(key: "highlight_tone", value: .number(highlight)),
+                RecipeSettingTransport(key: "shadow_tone", value: .number(shadow))
+            ]
+            if let color { result.append(RecipeSettingTransport(key: "color", value: .number(color))) }
+            return result
+        }
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("samples", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        func recipe(
+            _ id: String, _ name: String, _ look: String, _ description: String, _ tags: [String],
+            _ context: RecipeExampleContext, _ crop: CGRect, _ values: [RecipeSettingTransport], _ counts: (Int, Int, Int)
+        ) async throws -> RecipeTransport {
+            let cropped = UIImage(cgImage: try XCTUnwrap(photo.cgImage?.cropping(to: crop)))
+            let data = try XCTUnwrap(cropped.jpegData(compressionQuality: 0.95))
+            let rendered = try await RecipePreviewEngine().render(imageData: data, settings: values, capabilities: capabilities).imageData
+            client.photos["\(id)-photo"] = rendered
+            let url = directory.appendingPathComponent("\(id).jpg")
+            try rendered.write(to: url)
+            return RecipeTransport(
+                id: id, name: name, description: description, styleRecommendation: look,
+                cameraModelID: "fujifilm-x-s20", cameraModelName: "Fujifilm X-S20", lens: "XF 23mm F2",
+                categories: ["Street"], tags: tags, isPublished: true, provenance: nil,
+                updatedAt: Date().addingTimeInterval(-Double(counts.0) * 60), settings: values,
+                images: [RecipeImageTransport(id: "\(id)-photo", url: url, derivativeURLs: [:], processingStatus: "ready", exampleContext: context)],
+                author: RecipeAuthorTransport(id: "demo", name: "Demo Photographer", username: "demo"),
+                publishedAt: Date().addingTimeInterval(-3 * 86_400),
+                viewsCount: counts.0, likesCount: counts.1, downloadsCount: counts.2
+            )
+        }
+        client.feed = [
+            try await recipe(
+                "sample-blue-hour", "Blue Hour Lanterns", "Warm windows against a cool evening sky",
+                "A sample recipe for quiet streets after sunset.", ["bluehour", "street", "travel"],
+                RecipeExampleContext(subjects: ["street"], lighting: ["blue_hour"], looks: ["warm"]),
+                CGRect(x: 0, y: 560, width: 1122, height: 748),
+                settings("CLASSIC CHROME", highlight: -1, shadow: 1, color: 2), (128, 24, 9)
+            ),
+            try await recipe(
+                "sample-silver", "Silver Cobblestone", "High-contrast black and white for wet streets",
+                "A sample monochrome recipe.", ["monochrome", "architecture"],
+                RecipeExampleContext(subjects: ["architecture"], lighting: ["low_light"], looks: ["monochrome"]),
+                CGRect(x: 480, y: 280, width: 642, height: 428),
+                settings("ACROS", highlight: 1, shadow: 2, color: nil), (96, 17, 6)
+            ),
+            try await recipe(
+                "sample-cinema", "Soft Evening Cinema", "Muted color with gentle contrast",
+                "A sample recipe with a soft look.", ["cinematic", "muted"],
+                RecipeExampleContext(subjects: ["travel"], lighting: ["artificial"], looks: ["cinematic", "muted"]),
+                CGRect(x: 0, y: 380, width: 700, height: 466),
+                settings("ETERNA/CINEMA", highlight: -1, shadow: -1, color: -2), (74, 11, 4)
+            )
+        ]
+        client.library = client.feed
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.overrideUserInterfaceStyle = .light
+        window.makeKeyAndVisible()
+
+        func rootView(signedIn: Bool) throws -> RootView {
+            let credentials = MemoryCredentialStore()
+            if signedIn {
+                credentials.data = try JSONEncoder().encode(AuthSession(
+                    token: "sample", expiresAt: nil, user: AuthenticatedUser(id: "demo", name: "Demo Photographer", email: nil)
+                ))
+            }
+            let auth = AuthService(apiClient: client, credentialStore: credentials)
+            return RootView(
+                authService: auth, profileService: ProfileService(authService: auth), apiClient: client,
+                localStore: try LocalRecipeStore(inMemory: true), cameraService: StubCameraService()
+            )
+        }
+
+        window.rootViewController = UIHostingController(rootView: try rootView(signedIn: false))
+        try await Task.sleep(for: .seconds(5))
+        try shoot(window, "explore")
+        if let list = find(UICollectionView.self, in: window) {
+            list.delegate?.collectionView?(list, didSelectItemAt: IndexPath(item: 0, section: 0))
+            try await Task.sleep(for: .seconds(4))
+            try shoot(window, "detail-pushed")
+        }
+
+        let repository = RecipeRepository(apiClient: client, localStore: try LocalRecipeStore(inMemory: true))
+        let recipeDetail = client.feed[0]
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            RecipeDetailView(
+                recipe: recipeDetail, similarRecipesRepository: repository,
+                capabilityService: CameraCapabilityService(apiClient: client)
+            )
+        }.glassNavigationChrome())
+        try await Task.sleep(for: .seconds(4))
+        try shoot(window, "detail")
+
+        window.rootViewController = UIHostingController(rootView: try rootView(signedIn: true))
+        try await Task.sleep(for: .seconds(3))
+        if let tabs = controller(UITabBarController.self, in: window.rootViewController) {
+            tabs.selectedIndex = 1
+            if let selected = tabs.selectedViewController { tabs.delegate?.tabBarController?(tabs, didSelect: selected) }
+            try await Task.sleep(for: .seconds(5))
+            try shoot(window, "library")
+        }
+
+        let store = PhotoDarkroomStore()
+        let source = try Data(contentsOf: root.appendingPathComponent("backend/public/images/example-street.jpg"))
+        var project = try await store.importJPEG(source, filename: "example-street.jpg").project
+        project.edits.recipeID = recipeDetail.id
+        project.edits.recipeName = recipeDetail.name
+        project.edits.recipeSettings = recipeDetail.settings
+        project.edits.capabilities = capabilities
+        project.edits.exposure = 0.4
+        project.edits.temperature = 8
+        try await store.update(project)
+        window.rootViewController = UIHostingController(rootView: PhotoDarkroomView(
+            recipes: client.feed, loadCapabilities: { _ in capabilities }
+        ))
+        try await Task.sleep(for: .seconds(6))
+        try shoot(window, "darkroom")
+        if let list = find(UICollectionView.self, in: window) {
+            list.setContentOffset(CGPoint(x: 0, y: 330), animated: false)
+            try await Task.sleep(for: .seconds(2))
+            try shoot(window, "darkroom-scrolled")
+        }
+    }
+
+    private func shoot(_ window: UIWindow, _ name: String) throws {
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let output = URL(fileURLWithPath: "/tmp/readme-shots", isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        try XCTUnwrap(image.pngData()).write(to: output.appendingPathComponent("\(name).png"))
+    }
+
+    private func find<T: UIView>(_ type: T.Type, in view: UIView) -> T? {
+        if let match = view as? T { return match }
+        for sub in view.subviews { if let match = find(type, in: sub) { return match } }
+        return nil
+    }
+
+    private func controller<T: UIViewController>(_ type: T.Type, in parent: UIViewController?) -> T? {
+        guard let parent else { return nil }
+        if let match = parent as? T { return match }
+        for child in parent.children { if let match = controller(type, in: child) { return match } }
+        return nil
     }
 }
